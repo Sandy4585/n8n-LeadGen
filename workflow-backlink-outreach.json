@@ -1,0 +1,305 @@
+{
+  "name": "PowerDialer Backlink Outreach",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Start Workflow",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.apify.com/v2/acts/epctex~clutch-scraper/run-sync-get-dataset-items",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "token",
+              "value": "={{ $credentials.apifyApi.token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"startUrls\": [\n    \"https://clutch.co/agencies/digital-marketing\",\n    \"https://clutch.co/agencies/seo-firms\",\n    \"https://clutch.co/agencies/content-marketing\"\n  ],\n  \"maxItems\": 25\n}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "apify-clutch",
+      "name": "Source A - Directory Scraping",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [250, 200],
+      "notes": "Scrapes Clutch directory for marketing/SEO agencies"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://www.googleapis.com/customsearch/v1?key=YOUR_GOOGLE_API_KEY&cx=YOUR_CSE_ID&q={{ encodeURIComponent($json.query) }}&num=10",
+        "options": {}
+      },
+      "id": "google-search-node",
+      "name": "Google Custom Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Define search queries for finding blogs\nconst queries = [\n  '\"outbound sales\" blog write for us',\n  '\"SaaS marketing\" blog guest post',\n  '\"cold calling tips\" blog',\n  '\"B2B lead generation\" blog',\n  '\"startup sales\" blog'\n];\n\n// Return queries as items\nreturn queries.map(query => ({ json: { query } }));"
+      },
+      "id": "search-queries",
+      "name": "Search Queries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [250, 400],
+      "notes": "Generates Google search queries for Source B"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Process Google Search results\nconst results = [];\nconst items = $input.all();\n\nfor (const item of items) {\n  if (item.json.items) {\n    for (const result of item.json.items) {\n      // Extract domain from URL\n      const url = new URL(result.link);\n      const domain = url.hostname.replace('www.', '');\n      \n      results.push({\n        json: {\n          companyName: result.title.split(' - ')[0].split(' | ')[0].trim(),\n          companyUrl: result.link,\n          domain: domain,\n          source: 'Google Search',\n          snippet: result.snippet || ''\n        }\n      });\n    }\n  }\n}\n\n// Return unique results (max 25)\nconst seen = new Set();\nconst unique = results.filter(r => {\n  if (seen.has(r.json.domain)) return false;\n  seen.add(r.json.domain);\n  return true;\n}).slice(0, 25);\n\nreturn unique;"
+      },
+      "id": "process-google-results",
+      "name": "Process Google Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [750, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Process Apify Clutch results\nconst items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const data = item.json;\n  \n  // Handle different response structures\n  const name = data.name || data.companyName || data.title || '';\n  const website = data.website || data.url || data.companyUrl || '';\n  \n  if (name && website) {\n    // Extract domain\n    let domain = '';\n    try {\n      const url = new URL(website.startsWith('http') ? website : 'https://' + website);\n      domain = url.hostname.replace('www.', '');\n    } catch (e) {\n      domain = website;\n    }\n    \n    results.push({\n      json: {\n        companyName: name,\n        companyUrl: website.startsWith('http') ? website : 'https://' + website,\n        domain: domain,\n        source: 'Directory',\n        description: data.description || data.tagline || ''\n      }\n    });\n  }\n}\n\nreturn results.slice(0, 25);"
+      },
+      "id": "process-apify-results",
+      "name": "Process Directory Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 200]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "options": {}
+      },
+      "id": "merge-sources",
+      "name": "Merge Sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [1000, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Deduplicate and filter competitors\nconst items = $input.all();\nconst seen = new Set();\nconst competitors = [\n  'justcall', 'aircall', 'phoneburner', 'kixie', 'vanillasoft', \n  'orum', 'nooks', 'dialpad', 'ringcentral', 'five9', 'talkdesk',\n  'powerdialer', 'autodialer', 'cold-call', 'coldcall'\n];\n\nconst filtered = items.filter(item => {\n  const domain = (item.json.domain || '').toLowerCase();\n  const name = (item.json.companyName || '').toLowerCase();\n  \n  // Skip if already seen\n  if (seen.has(domain)) return false;\n  seen.add(domain);\n  \n  // Skip competitors\n  for (const comp of competitors) {\n    if (domain.includes(comp) || name.includes(comp)) {\n      return false;\n    }\n  }\n  \n  return true;\n});\n\nreturn filtered.slice(0, 50);"
+      },
+      "id": "dedupe-filter",
+      "name": "Dedupe & Filter Competitors",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "loop-enrichment",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1500, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.hunter.io/v2/domain-search?domain={{ $json.domain }}&api_key=YOUR_HUNTER_API_KEY",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "hunter-enrichment",
+      "name": "Hunter.io Email Lookup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1750, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Process Hunter.io response and extract best contact\nconst input = $input.first().json;\nconst original = $('Loop Over Items').first().json;\n\nlet contactName = '';\nlet contactRole = '';\nlet email = '';\nlet linkedin = '';\n\n// Check if Hunter returned data\nif (input.data && input.data.emails && input.data.emails.length > 0) {\n  // Prioritize decision makers\n  const priorityRoles = ['ceo', 'founder', 'owner', 'cmo', 'marketing', 'content', 'seo', 'blog'];\n  \n  let bestContact = input.data.emails[0];\n  \n  for (const contact of input.data.emails) {\n    const role = (contact.position || '').toLowerCase();\n    for (const priority of priorityRoles) {\n      if (role.includes(priority)) {\n        bestContact = contact;\n        break;\n      }\n    }\n  }\n  \n  contactName = [bestContact.first_name, bestContact.last_name].filter(Boolean).join(' ');\n  contactRole = bestContact.position || 'Contact';\n  email = bestContact.value || '';\n  linkedin = bestContact.linkedin || '';\n}\n\nreturn [{\n  json: {\n    ...original,\n    contactName: contactName,\n    contactRole: contactRole,\n    email: email,\n    linkedin: linkedin\n  }\n}];"
+      },
+      "id": "process-hunter",
+      "name": "Process Hunter Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.perplexity.ai/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_PERPLEXITY_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"llama-3.1-sonar-small-128k-online\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an expert at writing professional, personalized backlink outreach emails. Keep emails concise (under 150 words), warm but professional.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Write a personalized backlink exchange outreach email for:\\n\\nContact: {{ $json.contactName || 'there' }}\\nRole: {{ $json.contactRole || 'Team' }}\\nCompany: {{ $json.companyName }}\\nWebsite: {{ $json.companyUrl }}\\n\\nContext: I'm reaching out from PowerDialer.ai, an AI-based cold calling platform. We want to propose a backlink exchange - we'll feature their company in a blog post on our site, and request a reciprocal backlink.\\n\\nInclude:\\n1. Personalized opening mentioning their company\\n2. Brief value proposition\\n3. Offer to feature them in our blog\\n4. Request for reciprocal backlink\\n5. Suggest 2 relevant blog title ideas we could write about them\\n\\nWrite ONLY the email body, no subject line.\"\n    }\n  ],\n  \"max_tokens\": 500,\n  \"temperature\": 0.7\n}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "perplexity-email",
+      "name": "Generate Email with AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2250, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract email content from Perplexity response\nconst aiResponse = $input.first().json;\nconst leadData = $('Process Hunter Response').first().json;\n\nlet emailCopy = '';\n\nif (aiResponse.choices && aiResponse.choices[0] && aiResponse.choices[0].message) {\n  emailCopy = aiResponse.choices[0].message.content;\n}\n\nreturn [{\n  json: {\n    companyName: leadData.companyName || '',\n    companyUrl: leadData.companyUrl || '',\n    source: leadData.source || '',\n    contactName: leadData.contactName || '',\n    contactRole: leadData.contactRole || '',\n    email: leadData.email || '',\n    linkedin: leadData.linkedin || '',\n    personalizedEmailCopy: emailCopy\n  }\n}];"
+      },
+      "id": "format-output",
+      "name": "Format Final Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2500, 300]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "list",
+          "value": "Sheet1"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Company Name": "={{ $json.companyName }}",
+            "Company URL": "={{ $json.companyUrl }}",
+            "Source": "={{ $json.source }}",
+            "Contact Name": "={{ $json.contactName }}",
+            "Contact Role": "={{ $json.contactRole }}",
+            "Email": "={{ $json.email }}",
+            "LinkedIn": "={{ $json.linkedin }}",
+            "Personalized Email Copy": "={{ $json.personalizedEmailCopy }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {"id": "Company Name", "displayName": "Company Name", "required": false, "defaultMatch": false, "canBeUsedToMatch": true, "type": "string"},
+            {"id": "Company URL", "displayName": "Company URL", "required": false, "defaultMatch": false, "canBeUsedToMatch": true, "type": "string"},
+            {"id": "Source", "displayName": "Source", "required": false, "defaultMatch": false, "canBeUsedToMatch": true, "type": "string"},
+            {"id": "Contact Name", "displayName": "Contact Name", "required": false, "defaultMatch": false, "canBeUsedToMatch": true, "type": "string"},
+            {"id": "Contact Role", "displayName": "Contact Role", "required": false, "defaultMatch": false, "canBeUsedToMatch": true, "type": "string"},
+            {"id": "Email", "displayName": "Email", "required": false, "defaultMatch": false, "canBeUsedToMatch": true, "type": "string"},
+            {"id": "LinkedIn", "displayName": "LinkedIn", "required": false, "defaultMatch": false, "canBeUsedToMatch": true, "type": "string"},
+            {"id": "Personalized Email Copy", "displayName": "Personalized Email Copy", "required": false, "defaultMatch": false, "canBeUsedToMatch": true, "type": "string"}
+          ]
+        },
+        "options": {}
+      },
+      "id": "google-sheets-output",
+      "name": "Save to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2750, 300]
+    }
+  ],
+  "connections": {
+    "Start Workflow": {
+      "main": [
+        [
+          {"node": "Source A - Directory Scraping", "type": "main", "index": 0},
+          {"node": "Search Queries", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Source A - Directory Scraping": {
+      "main": [
+        [{"node": "Process Directory Results", "type": "main", "index": 0}]
+      ]
+    },
+    "Search Queries": {
+      "main": [
+        [{"node": "Google Custom Search", "type": "main", "index": 0}]
+      ]
+    },
+    "Google Custom Search": {
+      "main": [
+        [{"node": "Process Google Results", "type": "main", "index": 0}]
+      ]
+    },
+    "Process Directory Results": {
+      "main": [
+        [{"node": "Merge Sources", "type": "main", "index": 0}]
+      ]
+    },
+    "Process Google Results": {
+      "main": [
+        [{"node": "Merge Sources", "type": "main", "index": 1}]
+      ]
+    },
+    "Merge Sources": {
+      "main": [
+        [{"node": "Dedupe & Filter Competitors", "type": "main", "index": 0}]
+      ]
+    },
+    "Dedupe & Filter Competitors": {
+      "main": [
+        [{"node": "Loop Over Items", "type": "main", "index": 0}]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [{"node": "Hunter.io Email Lookup", "type": "main", "index": 0}],
+        [{"node": "Save to Google Sheets", "type": "main", "index": 0}]
+      ]
+    },
+    "Hunter.io Email Lookup": {
+      "main": [
+        [{"node": "Process Hunter Response", "type": "main", "index": 0}]
+      ]
+    },
+    "Process Hunter Response": {
+      "main": [
+        [{"node": "Generate Email with AI", "type": "main", "index": 0}]
+      ]
+    },
+    "Generate Email with AI": {
+      "main": [
+        [{"node": "Format Final Output", "type": "main", "index": 0}]
+      ]
+    },
+    "Format Final Output": {
+      "main": [
+        [{"node": "Loop Over Items", "type": "main", "index": 0}]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 0,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "1"
+}
+
+
